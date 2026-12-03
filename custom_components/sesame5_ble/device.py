@@ -16,6 +16,7 @@ from bleak_retry_connector import establish_connection
 from homeassistant.components.bluetooth import async_ble_device_from_address
 
 from .const import (
+    BOT_MODELS,
     COMMAND_TIMEOUT,
     CONNECT_TIMEOUT,
     DEFAULT_HISTORY_TAG,
@@ -154,6 +155,12 @@ class Sesame5Device:
     @property
     def is_keypad(self) -> bool:
         if self._model_id is not None and self._model_id in TOUCH_MODELS:
+            return True
+        return False
+
+    @property
+    def is_bot(self) -> bool:
+        if self._model_id is not None and self._model_id in BOT_MODELS:
             return True
         return False
 
@@ -688,6 +695,26 @@ class Sesame5Device:
         result, _ = await self.send_command(ItemCode.UNLOCK, history, is_encrypted=True)
         if result != ResultCode.SUCCESS:
             raise RuntimeError(f"Unlock command failed: {result.name}")
+
+    async def click(self, tag: str | None = None, index: int = 0) -> None:
+        """Run one of the Bot's pre-programmed script slots (0-9, default 0).
+
+        This mirrors the official SDK's Bot click behavior, which runs a script
+        slot rather than sending the legacy plain CLICK item code.
+        """
+        if not 0 <= index <= 9:
+            raise ValueError("Bot script index must be between 0 and 9")
+        history = create_history_tag(tag or self._history_tag)
+        item_code = ItemCode(ItemCode.RUN_SCRIPT_0.value + index)
+        LOGGER.info(
+            "[%s] Sending RUN_SCRIPT command (index: %d, tag: %s)",
+            self._address,
+            index,
+            tag or self._history_tag,
+        )
+        result, _ = await self.send_command(item_code, history, is_encrypted=True)
+        if result != ResultCode.SUCCESS:
+            raise RuntimeError(f"Click command failed: {result.name}")
 
     async def toggle(self, tag: str | None = None) -> None:
         """Toggle lock state based on current mechanical position."""

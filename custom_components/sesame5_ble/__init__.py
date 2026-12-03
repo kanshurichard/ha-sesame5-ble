@@ -10,10 +10,10 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
-from homeassistant.const import CONF_ADDRESS, Platform
+from homeassistant.const import ATTR_ENTITY_ID, CONF_ADDRESS, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
-from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
 from homeassistant.helpers.service import async_register_admin_service
 
 try:
@@ -30,15 +30,20 @@ except ImportError:
 
 from .const import (
     ATTR_DURATION,
+    ATTR_INDEX,
     ATTR_NAME,
     ATTR_ONE_TIME,
     ATTR_PASSCODE,
+    BOT_MODELS,
+    BOT_SCRIPT_INDEX_MAX,
+    BOT_SCRIPT_INDEX_MIN,
     CONF_HISTORY_TAG,
     CONF_MODEL_ID,
     CONF_SECRET_KEY,
     DEFAULT_HISTORY_TAG,
     DOMAIN,
     SERVICE_ADD_PASSCODE,
+    SERVICE_CLICK,
     SERVICE_DELETE_PASSCODE,
     SERVICE_GET_PASSCODES,
     TOUCH_MODELS,
@@ -67,7 +72,34 @@ def _get_entry_platforms(entry: ConfigEntry) -> list[Platform]:
     model_id = entry.data.get(CONF_MODEL_ID)
     if model_id is not None and model_id in TOUCH_MODELS:
         return [Platform.SENSOR, Platform.BINARY_SENSOR]
+    if model_id is not None and model_id in BOT_MODELS:
+        return [Platform.BUTTON, Platform.SENSOR, Platform.BINARY_SENSOR]
     return PLATFORMS
+
+
+def _resolve_device_ids(hass: HomeAssistant, raw_device_id: Any, entity_ids: Any) -> list[str]:
+    """Resolve a device_id field (str or list) plus entity_id target(s) into a deduped device id list."""
+    device_ids: list[str] = []
+    if raw_device_id:
+        if isinstance(raw_device_id, (list, tuple, set)):
+            device_ids.extend(str(d) for d in raw_device_id if d)
+        else:
+            device_ids.append(str(raw_device_id))
+
+    if entity_ids:
+        ent_reg = er.async_get(hass)
+        for entity_id in entity_ids:
+            entity_entry = ent_reg.async_get(entity_id)
+            if entity_entry and entity_entry.device_id:
+                device_ids.append(entity_entry.device_id)
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for device_id in device_ids:
+        if device_id not in seen:
+            seen.add(device_id)
+            unique.append(device_id)
+    return unique
 
 
 def _get_coordinators_from_call(hass: HomeAssistant, call: ServiceCall) -> list[Sesame5Coordinator]:
@@ -88,6 +120,7 @@ def _get_coordinators_from_call(hass: HomeAssistant, call: ServiceCall) -> list[
 
     raw_device_id = call.data.get("device_id")
     raw_address = call.data.get("address")
+    entity_ids = call.data.get(ATTR_ENTITY_ID)
     address = str(raw_address).strip().lower() if raw_address else ""
 
     if address:
@@ -103,15 +136,11 @@ def _get_coordinators_from_call(hass: HomeAssistant, call: ServiceCall) -> list[
             )
         return target_coordinators
 
-    if raw_device_id:
-        device_ids = (
-            [str(d) for d in raw_device_id if d]
-            if isinstance(raw_device_id, (list, tuple, set))
-            else [str(raw_device_id)]
-        )
+    device_ids = _resolve_device_ids(hass, raw_device_id, entity_ids)
+    if device_ids:
         dev_reg = dr.async_get(hass)
-        for dev_id in device_ids:
-            device_entry = dev_reg.async_get(dev_id)
+        for device_id in device_ids:
+            device_entry = dev_reg.async_get(device_id)
             if device_entry:
                 for config_entry_id in device_entry.config_entries:
                     entry = hass.config_entries.async_get_entry(config_entry_id)
@@ -142,8 +171,77 @@ def _get_coordinators_from_call(hass: HomeAssistant, call: ServiceCall) -> list[
     return []
 
 
+def _get_bot_coordinators_from_call(hass: HomeAssistant, call: ServiceCall) -> list[Sesame5Coordinator]:
+    """Extract target Bot Sesame5Coordinator instances from service call targets."""
+    target_coordinators: list[Sesame5Coordinator] = []
+    seen_addresses: set[str] = set()
+    matched_non_bot = False
+
+    def _add_if_bot(coord: Sesame5Coordinator) -> None:
+        nonlocal matched_non_bot
+        if not coord.device.is_bot:
+            matched_non_bot = True
+            return
+        key = coord.address.upper()
+        if key not in seen_addresses:
+            seen_addresses.add(key)
+            target_coordinators.append(coord)
+
+    raw_device_id = call.data.get("device_id")
+    raw_address = call.data.get("address")
+    entity_ids = call.data.get(ATTR_ENTITY_ID)
+    address = str(raw_address).strip().lower() if raw_address else ""
+
+    if address:
+        for entry in hass.config_entries.async_entries(DOMAIN):
+            if hasattr(entry, "runtime_data") and entry.runtime_data:
+                coord = entry.runtime_data
+                if coord.address.strip().lower() == address:
+                    _add_if_bot(coord)
+        if not target_coordinators and matched_non_bot:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="target_not_bot",
+            )
+        return target_coordinators
+
+    device_ids = _resolve_device_ids(hass, raw_device_id, entity_ids)
+    if device_ids:
+        dev_reg = dr.async_get(hass)
+        for device_id in device_ids:
+            device_entry = dev_reg.async_get(device_id)
+            if device_entry:
+                for config_entry_id in device_entry.config_entries:
+                    entry = hass.config_entries.async_get_entry(config_entry_id)
+                    if entry and entry.domain == DOMAIN and hasattr(entry, "runtime_data") and entry.runtime_data:
+                        _add_if_bot(entry.runtime_data)
+        if not target_coordinators and matched_non_bot:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="target_not_bot",
+            )
+        return target_coordinators
+
+    # Fallback: auto-select only when exactly one Bot exists
+    bot_coords: list[Sesame5Coordinator] = []
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if hasattr(entry, "runtime_data") and entry.runtime_data:
+            coord = entry.runtime_data
+            if coord.device.is_bot:
+                bot_coords.append(coord)
+
+    if len(bot_coords) == 1:
+        return bot_coords
+    if len(bot_coords) > 1:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="multiple_bots_unspecified",
+        )
+    return []
+
+
 def _async_register_services(hass: HomeAssistant) -> None:
-    """Register admin-only keypad services once."""
+    """Register admin-only keypad/Bot services once."""
     if not hass.services.has_service(DOMAIN, SERVICE_ADD_PASSCODE):
 
         async def _handle_add_passcode(call: ServiceCall) -> None:
@@ -175,6 +273,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             schema=vol.Schema(
                 {
                     vol.Optional("device_id"): vol.Any(cv.string, [cv.string]),
+                    vol.Optional(ATTR_ENTITY_ID): cv.entity_ids,
                     vol.Optional("address"): cv.string,
                     vol.Required(ATTR_PASSCODE): cv.string,
                     vol.Optional(ATTR_NAME, default="HA Temp"): cv.string,
@@ -218,6 +317,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             schema=vol.Schema(
                 {
                     vol.Optional("device_id"): vol.Any(cv.string, [cv.string]),
+                    vol.Optional(ATTR_ENTITY_ID): cv.entity_ids,
                     vol.Optional("address"): cv.string,
                     vol.Optional(ATTR_PASSCODE): cv.string,
                     vol.Optional(ATTR_NAME): cv.string,
@@ -251,6 +351,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             "schema": vol.Schema(
                 {
                     vol.Optional("device_id"): vol.Any(cv.string, [cv.string]),
+                    vol.Optional(ATTR_ENTITY_ID): cv.entity_ids,
                     vol.Optional("address"): cv.string,
                 }
             )
@@ -264,6 +365,38 @@ def _async_register_services(hass: HomeAssistant) -> None:
             SERVICE_GET_PASSCODES,
             _handle_get_passcodes,
             **kwargs,
+        )
+
+    if not hass.services.has_service(DOMAIN, SERVICE_CLICK):
+
+        async def _handle_click(call: ServiceCall) -> None:
+            coordinators = _get_bot_coordinators_from_call(hass, call)
+            if not coordinators:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="bot_not_found",
+                )
+
+            index = call.data.get(ATTR_INDEX, BOT_SCRIPT_INDEX_MIN)
+
+            for coord in coordinators:
+                await coord.click(index=index)
+
+        async_register_admin_service(
+            hass,
+            DOMAIN,
+            SERVICE_CLICK,
+            _handle_click,
+            schema=vol.Schema(
+                {
+                    vol.Optional("device_id"): vol.Any(cv.string, [cv.string]),
+                    vol.Optional(ATTR_ENTITY_ID): cv.entity_ids,
+                    vol.Optional("address"): cv.string,
+                    vol.Optional(ATTR_INDEX, default=BOT_SCRIPT_INDEX_MIN): vol.All(
+                        vol.Coerce(int), vol.Range(min=BOT_SCRIPT_INDEX_MIN, max=BOT_SCRIPT_INDEX_MAX)
+                    ),
+                }
+            ),
         )
 
 
@@ -352,6 +485,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: Sesame5ConfigEntry) -> 
                 SERVICE_ADD_PASSCODE,
                 SERVICE_DELETE_PASSCODE,
                 SERVICE_GET_PASSCODES,
+                SERVICE_CLICK,
             ):
                 if hass.services.has_service(DOMAIN, service_name):
                     hass.services.async_remove(DOMAIN, service_name)

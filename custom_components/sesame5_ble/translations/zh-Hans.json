@@ -271,6 +271,24 @@
           "description": "键盘设备的蓝牙 MAC 地址（可选）。"
         }
       }
+    },
+    "click": {
+      "name": "点击 Bot",
+      "description": "运行 Sesame Bot（Bot 2 / Bot 3）预设的脚本槽。不指定 index 时默认执行槽位 0。",
+      "fields": {
+        "device_id": {
+          "name": "设备",
+          "description": "目标 Bot 设备（可选）。"
+        },
+        "address": {
+          "name": "蓝牙 MAC 地址",
+          "description": "Bot 的蓝牙 MAC 地址（可选）。"
+        },
+        "index": {
+          "name": "脚本槽编号",
+          "description": "Sesame App 中预设脚本槽的编号（0-9）。不填默认为 0。"
+        }
+      }
     }
   },
   "selector": {
@@ -327,6 +345,18 @@
     },
     "keypad_not_found": {
       "message": "未找到目标 Sesame 键盘设备，请在服务调用中指定 device_id 或 address。"
+    },
+    "read_only_click": {
+      "message": "Sesame Bot 当前处于只读模式，已禁止远程点击操作。如需操作，请在集成选项中关闭只读模式。"
+    },
+    "bot_not_found": {
+      "message": "未找到目标 Sesame Bot 设备，请在服务调用中指定 device_id、entity_id 或 address。"
+    },
+    "target_not_bot": {
+      "message": "目标设备不是 Sesame Bot 设备。"
+    },
+    "multiple_bots_unspecified": {
+      "message": "已配置多个 Sesame Bot 设备，请在调用中指定 device_id、entity_id 或 address。"
     }
   }
 }

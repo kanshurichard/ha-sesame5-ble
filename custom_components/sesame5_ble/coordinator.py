@@ -460,6 +460,19 @@ class Sesame5Coordinator(DataUpdateCoordinator[Sesame5State]):
         finally:
             self._schedule_power_saving_disconnect()
 
+    async def click(self, tag: str | None = None, index: int = 0) -> None:
+        """Run one of the Bot's pre-programmed script slots (0-9, default 0)."""
+        if self.read_only:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="read_only_click",
+            )
+        try:
+            await self._ensure_connected()
+            await self._device.click(tag or self.history_tag, index=index)
+        finally:
+            self._schedule_power_saving_disconnect()
+
     async def async_add_passcode(
         self,
         passcode: str,

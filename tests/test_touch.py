@@ -682,6 +682,7 @@ class TestCoordinatorPasscodes(unittest.IsolatedAsyncioTestCase):
             CONF_MODEL_ID,
             CONF_SECRET_KEY,
             SERVICE_ADD_PASSCODE,
+            SERVICE_CLICK,
             SERVICE_DELETE_PASSCODE,
             SERVICE_GET_PASSCODES,
         )
@@ -737,10 +738,11 @@ class TestCoordinatorPasscodes(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result)
         # Must NEVER register passcode services with plain non-admin async_register
         mock_hass.services.async_register.assert_not_called()
-        self.assertEqual(mock_admin_reg.call_count, 3)
+        self.assertEqual(mock_admin_reg.call_count, 4)
         self.assertIn(SERVICE_ADD_PASSCODE, registered_handlers)
         self.assertIn(SERVICE_DELETE_PASSCODE, registered_handlers)
         self.assertIn(SERVICE_GET_PASSCODES, registered_handlers)
+        self.assertIn(SERVICE_CLICK, registered_handlers)
 
         # 3. Call the registered get_passcodes handler and confirm response omits ALL IDs and PINs
         get_handler, _ = registered_handlers[SERVICE_GET_PASSCODES]

@@ -103,3 +103,33 @@ get_passcodes:
       example: "AA:BB:CC:DD:EE:FF"
       selector:
         text:
+
+click:
+  name: Click Bot
+  description: Run one of a Sesame Bot's (Bot 2 / Bot 3) pre-programmed script slots. Defaults to slot 0 when not specified.
+  fields:
+    device_id:
+      name: Device
+      description: Target Bot device (optional).
+      required: false
+      selector:
+        device:
+          integration: sesame5_ble
+    address:
+      name: Bluetooth MAC Address
+      description: Bluetooth MAC address of the Bot (optional).
+      required: false
+      example: "AA:BB:CC:DD:EE:FF"
+      selector:
+        text:
+    index:
+      name: Script Slot Index
+      description: "Index (0-9) of the pre-programmed script slot to run, as configured in the Sesame app. Defaults to 0."
+      required: false
+      default: 0
+      example: 0
+      selector:
+        number:
+          min: 0
+          max: 9
+          mode: box

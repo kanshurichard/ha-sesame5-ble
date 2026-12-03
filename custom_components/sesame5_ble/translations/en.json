@@ -271,6 +271,24 @@
           "description": "Bluetooth MAC address of the keypad (optional)."
         }
       }
+    },
+    "click": {
+      "name": "Click Bot",
+      "description": "Run one of a Sesame Bot's (Bot 2 / Bot 3) pre-programmed script slots. Defaults to slot 0 when not specified.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Target Bot device (optional)."
+        },
+        "address": {
+          "name": "Bluetooth MAC Address",
+          "description": "Bluetooth MAC address of the Bot (optional)."
+        },
+        "index": {
+          "name": "Script Slot Index",
+          "description": "Index (0-9) of the pre-programmed script slot to run, as configured in the Sesame app. Defaults to 0."
+        }
+      }
     }
   },
   "selector": {
@@ -327,6 +345,18 @@
     },
     "keypad_not_found": {
       "message": "Target Sesame keypad not found; please specify device_id or address."
+    },
+    "read_only_click": {
+      "message": "Sesame Bot is in read-only mode; remote click is disabled. Disable read-only mode in the integration options to operate."
+    },
+    "bot_not_found": {
+      "message": "Target Sesame Bot not found; please specify device_id, entity_id or address."
+    },
+    "target_not_bot": {
+      "message": "Target device is not a Sesame Bot device."
+    },
+    "multiple_bots_unspecified": {
+      "message": "Multiple Sesame Bots are configured; please specify device_id, entity_id or address."
     }
   }
 }

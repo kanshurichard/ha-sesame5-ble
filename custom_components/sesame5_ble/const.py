@@ -156,6 +156,20 @@ class ItemCode(Enum):
     TOGGLE = 88
     CLICK = 89
 
+    # Sesame Bot 2 / Bot 3 (SesameOS 3) script-slot execution item codes.
+    # Sending RUN_SCRIPT_<n> triggers the pre-programmed script stored in slot n (0-9)
+    # on the Bot, instead of a plain single click.
+    RUN_SCRIPT_0 = 170
+    RUN_SCRIPT_1 = 171
+    RUN_SCRIPT_2 = 172
+    RUN_SCRIPT_3 = 173
+    RUN_SCRIPT_4 = 174
+    RUN_SCRIPT_5 = 175
+    RUN_SCRIPT_6 = 176
+    RUN_SCRIPT_7 = 177
+    RUN_SCRIPT_8 = 178
+    RUN_SCRIPT_9 = 179
+
     # Biometric & Keypad item codes (Sesame Touch / Touch 2 / Keypad / Face)
     CARD_CHANGE = 107
     CARD_DELETE = 108
@@ -329,12 +343,18 @@ EMPTY_CREDENTIAL_GRACE_TIMEOUT = 0.8
 SERVICE_ADD_PASSCODE = "add_passcode"
 SERVICE_DELETE_PASSCODE = "delete_passcode"
 SERVICE_GET_PASSCODES = "get_passcodes"
+SERVICE_CLICK = "click"
 
 # Service Attributes
 ATTR_PASSCODE = "passcode"
 ATTR_NAME = "name"
 ATTR_DURATION = "duration"
 ATTR_ONE_TIME = "one_time"
+ATTR_INDEX = "index"
+
+# Bot script slot index range (inclusive)
+BOT_SCRIPT_INDEX_MIN = 0
+BOT_SCRIPT_INDEX_MAX = 9
 
 # Internal Dispatcher Signals
 SIGNAL_SESAME_HISTORY_UPDATE = "sesame5_ble_history_update"

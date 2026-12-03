@@ -47,8 +47,10 @@ A modern, high-performance Home Assistant custom integration for direct, local B
 | **Sesame 6 / 6 Pro** | 20, 21 | ✅ | ✅ | ✅ | — |
 | **Sesame Bike 2 / 3** | 6, 33 | ✅ | ✅ | ✅ | — |
 | **Sesame Touch 1 / 2 & Pro** | 9, 10, 25, 26 | — | ✅ | ✅ | ✅ (Passcodes) |
-| **Sesame Bot 2 / 3** | 17, 35 | ✅ | ✅ | ✅ | — |
+| **Sesame Bot 2 / 3** | 17, 35 | ✅ (Click button) | ✅ | ✅ | — |
 | **Sesame Face 1 / Pro** | 18, 19 | — | ✅ | ✅ | ✅ (Passcodes) |
+
+> **Note on Sesame Bot 2 / 3**: Bot devices don't have a physical lock/unlock position, so instead of a lock entity they expose a **button entity** that triggers a single click. To run one of the Bot's pre-programmed script slots (0-9) instead of a plain click, call the `sesame5_ble.click` service with an `index` field.
 
 ---
 

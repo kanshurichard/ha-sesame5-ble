@@ -271,6 +271,24 @@
           "description": "キーパッドの Bluetooth MAC アドレス（任意）。"
         }
       }
+    },
+    "click": {
+      "name": "Bot をクリック",
+      "description": "Sesame Bot（Bot 2 / Bot 3）に設定された脚本スロットを実行します。index を省略するとスロット 0 が実行されます。",
+      "fields": {
+        "device_id": {
+          "name": "デバイス",
+          "description": "対象の Bot デバイス（任意）。"
+        },
+        "address": {
+          "name": "Bluetooth MAC アドレス",
+          "description": "Bot の Bluetooth MAC アドレス（任意）。"
+        },
+        "index": {
+          "name": "スクリプトスロット番号",
+          "description": "Sesame アプリで設定した脚本スロットの番号（0-9）。省略時は 0。"
+        }
+      }
     }
   },
   "selector": {
@@ -327,6 +345,18 @@
     },
     "keypad_not_found": {
       "message": "対象の Sesame キーパッドが見つかりません。device_id または address を指定してください。"
+    },
+    "read_only_click": {
+      "message": "Sesame Bot は読み取り専用モードのため、リモートクリックは無効です。操作するには統合オプションで読み取り専用モードをオフにしてください。"
+    },
+    "bot_not_found": {
+      "message": "対象の Sesame Bot が見つかりません。device_id、entity_id または address を指定してください。"
+    },
+    "target_not_bot": {
+      "message": "指定されたデバイスは Sesame Bot デバイスではありません。"
+    },
+    "multiple_bots_unspecified": {
+      "message": "複数の Sesame Bot が設定されています。device_id、entity_id または address を指定してください。"
     }
   }
 }
