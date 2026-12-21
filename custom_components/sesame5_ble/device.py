@@ -7,7 +7,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
+from datetime import datetime, timezone
 import logging
+import struct
+import time
 from typing import TYPE_CHECKING, Any, Callable
 
 from bleak import BleakClient
@@ -25,6 +29,7 @@ from .const import (
     LOGIN_TIMEOUT,
     RX_UUID,
     SERVICE_UUID,
+    TIME_SYNC_MIN_VALID_EPOCH,
     TOUCH_MODELS,
     TX_UUID,
     ItemCode,
@@ -54,6 +59,12 @@ STATE_DISCONNECTED = "disconnected"
 STATE_CONNECTING = "connecting"
 STATE_LOGIN = "login"
 STATE_READY = "ready"
+
+HISTORY_STATE_WAIT = 4.0
+# Allow lock RTC drift relative to HA as well as BLE transport latency.
+HISTORY_STATE_MAX_SKEW = 120.0
+HISTORY_RETRY_DELAY = 0.4
+HISTORY_MAX_RETRIES = 2
 
 
 def _get_shared_connect_lock(hass: Any) -> asyncio.Lock | None:
@@ -97,6 +108,20 @@ class Sesame5Device:
         self._mech_status: Sesame5MechStatus | None = None
         self._mech_settings: Sesame5MechSetting | None = None
         self._history: Sesame5HistoryRecord | None = None
+        self._seen_history_keys: deque[tuple[int, int, int, bool | None]] = deque(maxlen=32)
+        self._history_callbacks: list[Callable[[Sesame5HistoryRecord], None]] = []
+        self._auth_callbacks: list[Callable[[], None]] = []
+        self._last_rtc_timestamp: int | None = None
+        self._last_rtc_offset: float | None = None
+        self._last_time_check_at: float | None = None
+        self._last_time_sync_at: float | None = None
+        self._history_state_timer: asyncio.TimerHandle | None = None
+        self._history_retry_timer: asyncio.TimerHandle | None = None
+        self._history_retries_remaining = 0
+        self._history_expected_action: str | None = None
+        self._history_wait_prev_record_id: int | None = None
+        self._history_refresh_needed = False
+        self._hide_operation_history = False
         self._last_unlock_history: Sesame5HistoryRecord | None = None
         self._last_lock_history: Sesame5HistoryRecord | None = None
         self._door_open: bool | None = None
@@ -171,6 +196,22 @@ class Sesame5Device:
         return self._history_in_progress or self._credentials_in_progress
 
     @property
+    def last_rtc_timestamp(self) -> int | None:
+        return self._last_rtc_timestamp
+
+    @property
+    def last_rtc_offset(self) -> float | None:
+        return self._last_rtc_offset
+
+    @property
+    def last_time_check_at(self) -> float | None:
+        return self._last_time_check_at
+
+    @property
+    def last_time_sync_at(self) -> float | None:
+        return self._last_time_sync_at
+
+    @property
     def mech_status(self) -> Sesame5MechStatus | None:
         return self._mech_status
 
@@ -180,7 +221,11 @@ class Sesame5Device:
 
     @property
     def history(self) -> Sesame5HistoryRecord | None:
-        return self._history
+        return None if self._hide_operation_history else self._history
+
+    @property
+    def is_history_hidden(self) -> bool:
+        return self._hide_operation_history
 
     @property
     def last_unlock_history(self) -> Sesame5HistoryRecord | None:
@@ -230,14 +275,31 @@ class Sesame5Device:
         if callback in self._callbacks:
             self._callbacks.remove(callback)
 
-    def _notify_update(self) -> None:
+    def add_history_callback(self, callback: Callable[[Sesame5HistoryRecord], None]) -> None:
+        self._history_callbacks.append(callback)
+
+    def remove_history_callback(self, callback: Callable[[Sesame5HistoryRecord], None]) -> None:
+        if callback in self._history_callbacks:
+            self._history_callbacks.remove(callback)
+
+    def add_auth_callback(self, callback: Callable[[], None]) -> None:
+        self._auth_callbacks.append(callback)
+
+    def remove_auth_callback(self, callback: Callable[[], None]) -> None:
+        if callback in self._auth_callbacks:
+            self._auth_callbacks.remove(callback)
+
+    def _notify_auth(self) -> None:
         def _dispatch() -> None:
-            for cb in list(self._callbacks):
+            for cb in list(self._auth_callbacks):
                 try:
                     cb()
                 except Exception:
-                    LOGGER.exception("Error in Sesame 5 update callback")
+                    LOGGER.exception("Error in Sesame 5 auth callback")
 
+        self._run_on_loop(_dispatch)
+
+    def _run_on_loop(self, fn: Callable[[], None]) -> None:
         loop = getattr(self._hass, "loop", None)
         if loop and isinstance(loop, asyncio.AbstractEventLoop) and loop.is_running():
             try:
@@ -246,11 +308,46 @@ class Sesame5Device:
                 running_loop = None
 
             if running_loop is loop:
-                _dispatch()
+                fn()
             else:
-                loop.call_soon_threadsafe(_dispatch)
+                loop.call_soon_threadsafe(fn)
         else:
-            _dispatch()
+            fn()
+
+    def _cancel_timer(self, handle: asyncio.TimerHandle | None) -> None:
+        if handle is not None:
+            self._run_on_loop(handle.cancel)
+
+    def _schedule_timer(self, delay: float, callback: Callable[[], None]) -> asyncio.TimerHandle | None:
+        try:
+            return asyncio.get_running_loop().call_later(delay, callback)
+        except RuntimeError:
+            loop = getattr(self._hass, "loop", None)
+            if loop and isinstance(loop, asyncio.AbstractEventLoop) and loop.is_running():
+                return loop.call_later(delay, callback)
+        return None
+
+    def _notify_history(self, record: Sesame5HistoryRecord) -> None:
+        def _dispatch() -> None:
+            for cb in list(self._history_callbacks):
+                try:
+                    cb(record)
+                except Exception:
+                    LOGGER.exception("Error in Sesame 5 history callback")
+
+        self._run_on_loop(_dispatch)
+
+    def _notify_update(self) -> None:
+        def _dispatch() -> None:
+            if self._history_state_timer is not None:
+                return
+            for cb in list(self._callbacks):
+                try:
+                    cb()
+                except Exception:
+                    LOGGER.exception("Error in Sesame 5 update callback")
+
+        self._run_on_loop(_dispatch)
 
     async def connect(self) -> None:
         """Establish BLE connection and subscribe to notifications."""
@@ -335,6 +432,8 @@ class Sesame5Device:
 
     def _reset_session_state(self) -> None:
         """Reset transient BLE transport and session state."""
+        self._clear_history_state_wait()
+        self._history_refresh_needed = False
         self._state = STATE_DISCONNECTED
         self._logged_in.clear()
         self._initial_token_received.clear()
@@ -409,6 +508,7 @@ class Sesame5Device:
                 self._create_task(self.request_credentials())
             else:
                 self._create_task(self.request_history())
+            self._notify_auth()
 
     async def _on_notify(self, characteristic: BleakGATTCharacteristic, data: bytearray) -> None:
         """Handle incoming GATT notifications from RX characteristic."""
@@ -447,6 +547,35 @@ class Sesame5Device:
 
         op_code_val = raw[0]
         payload = raw[1:]
+
+        if not is_encrypted:
+            # Candy House OS3 firmware sends INITIAL, LOGIN response, and empty credential
+            # stream boundary markers (*_FIRST/*_LAST) in plaintext; all data frames are encrypted.
+            allowed_plaintext_publishes = (
+                ItemCode.INITIAL.value,
+                ItemCode.SSM_OS3_PASSCODE_FIRST.value,
+                ItemCode.SSM_OS3_PASSCODE_LAST.value,
+                ItemCode.FINGERPRINT_FIRST.value,
+                ItemCode.FINGERPRINT_LAST.value,
+                ItemCode.CARD_FIRST.value,
+                ItemCode.CARD_LAST.value,
+            )
+            is_allowed_plaintext = (
+                (op_code_val == OpCode.PUBLISH.value and payload[0] in allowed_plaintext_publishes)
+                or (
+                    op_code_val == OpCode.RESPONSE.value
+                    and len(payload) >= 2
+                    and payload[0] == ItemCode.LOGIN.value
+                )
+            )
+            if not is_allowed_plaintext:
+                LOGGER.warning(
+                    "[%s] Dropping unencrypted frame (op=%d, item=%d)",
+                    self._address,
+                    op_code_val,
+                    payload[0],
+                )
+                return
 
         if op_code_val == OpCode.PUBLISH.value:
             item_code_val = payload[0]
@@ -493,22 +622,11 @@ class Sesame5Device:
                 if curr_locked is not None:
                     self._last_known_locked = curr_locked
 
-                if self.is_ready and not self.is_keypad and is_lock_state_change:
-                    # Defer notification until history is retrieved so HA automations
-                    # have accurate last_operation_* attributes at the exact moment state changes.
-                    async def _sync_history_and_notify() -> None:
-                        try:
-                            await asyncio.wait_for(self.request_history(), timeout=1.8)
-                        except Exception as err:
-                            LOGGER.debug("[%s] History sync timed out or failed: %s", self._address, err)
-                        finally:
-                            self._notify_update()
-
-                    self._create_task(_sync_history_and_notify())
-                else:
-                    self._notify_update()
-                    if self.is_ready and not self.is_keypad:
-                        self._create_task(self.request_history())
+                if self.is_ready and not self.is_keypad:
+                    if is_lock_state_change:
+                        self._start_history_state_wait("lock" if curr_locked else "unlock")
+                    self._create_task(self.request_history())
+                self._notify_update()
             except Exception:
                 LOGGER.exception("[%s] Failed to parse MECH_STATUS", self._address)
 
@@ -595,6 +713,96 @@ class Sesame5Device:
             LOGGER.info("[%s] Keypad reported card event (%d)", self._address, item_code)
             self._notify_update()
 
+    def _clear_history_state_wait(self) -> None:
+        self._cancel_timer(self._history_state_timer)
+        self._history_state_timer = None
+        self._cancel_timer(self._history_retry_timer)
+        self._history_retry_timer = None
+        self._history_expected_action = None
+        self._history_wait_prev_record_id = None
+        self._history_retries_remaining = 0
+
+    def _start_history_state_wait(self, action: str) -> None:
+        self._clear_history_state_wait()
+        self._hide_operation_history = True
+        self._history_expected_action = action
+        self._history_wait_prev_record_id = self._history.record_id if self._history is not None else None
+        self._history_retries_remaining = HISTORY_MAX_RETRIES
+        self._history_state_timer = self._schedule_timer(
+            HISTORY_STATE_WAIT, self._history_state_wait_elapsed
+        )
+
+    def _history_state_wait_elapsed(self) -> None:
+        self._clear_history_state_wait()
+        # Publish mechanical state without pretending that an old action caused it.
+        self._notify_update()
+
+    def _schedule_history_retry(self) -> None:
+        if (
+            self._history_expected_action is None
+            or self._history_retries_remaining <= 0
+            or self._history_retry_timer is not None
+            or not self.is_ready
+        ):
+            return
+        self._history_retries_remaining -= 1
+
+        def _do_retry() -> None:
+            self._history_retry_timer = None
+            if self._history_expected_action is not None and self.is_ready:
+                self._create_task(self.request_history())
+
+        self._history_retry_timer = self._schedule_timer(HISTORY_RETRY_DELAY, _do_retry)
+
+    def _matches_pending_state(self, record: Sesame5HistoryRecord) -> bool:
+        pending = self._history_expected_action
+        if pending is None or not record.is_lock_operation or record.action != pending:
+            return False
+        prev_id = self._history_wait_prev_record_id
+        if prev_id is not None and record.record_id > prev_id:
+            return True
+        return record.timestamp > 0 and abs(time.time() - record.timestamp) <= HISTORY_STATE_MAX_SKEW
+
+    def _receive_history(self, resp_data: bytes) -> Sesame5HistoryRecord | None:
+        if len(resp_data) < 16:
+            LOGGER.debug("[%s] Ignoring short history response (%d bytes)", self._address, len(resp_data))
+            return None
+        try:
+            record = Sesame5HistoryRecord(bytes([ResultCode.SUCCESS.value]) + resp_data)
+        except (ValueError, OverflowError, OSError):
+            LOGGER.debug("[%s] Ignoring malformed history response", self._address)
+            return None
+
+        key = (record.record_id, record.timestamp, record.history_type.value, record.door_open)
+        is_new = key not in self._seen_history_keys
+        if is_new:
+            self._seen_history_keys.append(key)
+            self._process_history_record(record)
+            if record.is_lock_operation:
+                self._notify_history(record)
+
+        pending = self._history_expected_action
+        is_operation = record.is_lock_operation and record.action in ("lock", "unlock")
+        state_changed = False
+
+        if is_operation:
+            if pending is None:
+                if self._hide_operation_history:
+                    self._hide_operation_history = False
+                    state_changed = True
+            elif self._matches_pending_state(record):
+                self._hide_operation_history = False
+                self._clear_history_state_wait()
+                state_changed = True
+            else:
+                self._schedule_history_retry()
+        elif pending is not None:
+            self._schedule_history_retry()
+
+        if is_new or state_changed:
+            self._notify_update()
+        return record
+
     def _process_history_record(self, record: Sesame5HistoryRecord) -> None:
         """Process a parsed history record and route to appropriate history slots."""
         # 1. Update door sensor status if open sensor data is present
@@ -636,11 +844,35 @@ class Sesame5Device:
         if item_code == ItemCode.LOGIN.value:
             if result_code == ResultCode.SUCCESS:
                 LOGGER.debug("[%s] LOGIN accepted by device", self._address)
+                if not self.is_keypad and len(resp_data) >= 4:
+                    now = time.time()
+                    rtc_ts = struct.unpack("<I", resp_data[:4])[0]
+                    if now >= TIME_SYNC_MIN_VALID_EPOCH:
+                        offset = float(rtc_ts) - now
+                        self._last_rtc_timestamp = rtc_ts
+                        self._last_rtc_offset = offset
+                        self._last_time_check_at = now
+                        LOGGER.debug(
+                            "[%s] Lock RTC reported in LOGIN: %d (offset=%+.2fs vs HA)",
+                            self._address,
+                            rtc_ts,
+                            offset,
+                        )
+                    else:
+                        LOGGER.debug(
+                            "[%s] Lock RTC reported in LOGIN: %d (HA clock appears unsynced)",
+                            self._address,
+                            rtc_ts,
+                        )
                 self._logged_in.set()
             else:
                 LOGGER.error("[%s] LOGIN rejected with result: %s", self._address, result_code.name)
                 self._logged_in.clear()
                 self._state = STATE_DISCONNECTED
+
+        if item_code == ItemCode.HISTORY.value and result_code == ResultCode.SUCCESS and self.is_ready:
+            # Parse on receipt, even if a command waiter has already timed out.
+            self._receive_history(resp_data)
 
         # Resolve any waiting command future
         if item_code in self._command_response_futures:
@@ -689,6 +921,32 @@ class Sesame5Device:
         if result != ResultCode.SUCCESS:
             raise RuntimeError(f"Unlock command failed: {result.name}")
 
+    async def sync_time(self, timestamp: int | None = None) -> int:
+        """Write current UTC Unix timestamp to the lock RTC via ItemCode.TIME."""
+        if self.is_keypad:
+            raise RuntimeError("Time sync is not supported on keypad devices")
+        target_ts = int(time.time()) if timestamp is None else int(timestamp)
+        if target_ts < TIME_SYNC_MIN_VALID_EPOCH or target_ts > 0xFFFFFFFF:
+            raise ValueError(f"Invalid timestamp for lock time sync: {target_ts}")
+
+        payload = struct.pack("<I", target_ts)
+        result, _ = await self.send_command(ItemCode.TIME, payload, is_encrypted=True)
+        if result != ResultCode.SUCCESS:
+            raise RuntimeError(f"Time sync command failed: {result.name}")
+
+        self._last_rtc_timestamp = target_ts
+        self._last_rtc_offset = 0.0
+        self._last_time_check_at = float(target_ts)
+        self._last_time_sync_at = float(target_ts)
+        LOGGER.info(
+            "[%s] Lock clock synced to %d (%s)",
+            self._address,
+            target_ts,
+            datetime.fromtimestamp(target_ts, tz=timezone.utc).isoformat(),
+        )
+        self._notify_update()
+        return target_ts
+
     async def toggle(self, tag: str | None = None) -> None:
         """Toggle lock state based on current mechanical position."""
         if self._mech_status is not None and self._mech_status.is_in_lock_range:
@@ -697,24 +955,31 @@ class Sesame5Device:
             await self.lock(tag)
 
     async def request_history(self) -> Sesame5HistoryRecord | None:
-        """Fetch latest operation history record from the lock."""
-        if not self.is_ready or self._history_in_progress:
+        """Request latest operation history; responses are also handled in _handle_response."""
+        if not self.is_ready:
+            return None
+        if self._history_in_progress:
+            # Ensure a state-change request arriving during an in-flight poll triggers a follow-up fetch.
+            self._history_refresh_needed = True
             return None
         self._history_in_progress = True
+        last_record: Sesame5HistoryRecord | None = None
         try:
-            LOGGER.debug("[%s] Requesting latest history record from lock", self._address)
-            result, resp_data = await self.send_command(ItemCode.HISTORY, b"\x00", is_encrypted=True)
-            if result == ResultCode.SUCCESS and len(resp_data) >= 16:
-                full_raw = bytes([result.value]) + resp_data
-                record = Sesame5HistoryRecord(full_raw)
-                self._process_history_record(record)
-                self._notify_update()
-                return record
-        except (Exception, asyncio.CancelledError) as err:
-            LOGGER.debug("[%s] Failed to fetch history record (non-fatal): %s", self._address, err)
+            while self.is_ready:
+                self._history_refresh_needed = False
+                LOGGER.debug("[%s] Requesting operation history from lock", self._address)
+                try:
+                    result, resp_data = await self.send_command(ItemCode.HISTORY, b"\x00", is_encrypted=True)
+                    if result == ResultCode.SUCCESS and len(resp_data) >= 16:
+                        last_record = self._receive_history(resp_data)
+                except (Exception, asyncio.CancelledError) as err:
+                    LOGGER.debug("[%s] History command ended without response (%s)", self._address, type(err).__name__)
+                    break
+                if not self._history_refresh_needed:
+                    break
         finally:
             self._history_in_progress = False
-        return None
+        return last_record
 
     async def add_passcode(self, passcode: str, name: str = "HA") -> None:
         """Add a passcode to the keypad."""

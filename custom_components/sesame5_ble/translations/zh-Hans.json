@@ -65,6 +65,7 @@
         "data": {
           "connection_mode": "连接模式",
           "refresh_interval": "定期状态更新间隔 (分钟，仅省电模式生效；0 表示仅按需连线)",
+          "time_sync_interval_days": "兜底强制对时间隔 (天，0 表示禁用；周期内无任何读时或对时操作时自动强制对时)",
           "history_tag": "开门记录标记 (App 历史记录中显示的名称)",
           "read_only": "只读保护模式 (开启后禁止远程开锁/关锁)"
         }
@@ -203,6 +204,11 @@
       "door": {
         "name": "门状态"
       }
+    },
+    "button": {
+      "sync_time": {
+        "name": "同步时间"
+      }
     }
   },
   "services": {
@@ -271,6 +277,20 @@
           "description": "键盘设备的蓝牙 MAC 地址（可选）。"
         }
       }
+    },
+    "sync_time": {
+      "name": "同步门锁时间",
+      "description": "将 Sesame 智能门锁内部 RTC 时钟同步为 Home Assistant 的 UTC 时间。",
+      "fields": {
+        "device_id": {
+          "name": "设备",
+          "description": "目标 Sesame 门锁设备（可选）。"
+        },
+        "address": {
+          "name": "蓝牙 MAC 地址",
+          "description": "门锁设备的蓝牙 MAC 地址（可选）。"
+        }
+      }
     }
   },
   "selector": {
@@ -327,6 +347,18 @@
     },
     "keypad_not_found": {
       "message": "未找到目标 Sesame 键盘设备，请在服务调用中指定 device_id 或 address。"
+    },
+    "target_not_lock": {
+      "message": "目标设备不是 Sesame 智能门锁。"
+    },
+    "multiple_locks_unspecified": {
+      "message": "已配置多个 Sesame 门锁设备，请在调用中指定 device_id 或 address。"
+    },
+    "lock_not_found": {
+      "message": "未找到目标 Sesame 门锁设备，请在服务调用中指定 device_id 或 address。"
+    },
+    "invalid_system_time": {
+      "message": "Home Assistant 系统时间异常（未完成同步），已拒绝向门锁写入无效时间戳。"
     }
   }
 }

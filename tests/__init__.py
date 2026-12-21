@@ -35,6 +35,7 @@ for mod in [
     "homeassistant.components.lock",
     "homeassistant.components.sensor",
     "homeassistant.components.binary_sensor",
+    "homeassistant.components.button",
     "homeassistant.components.bluetooth",
     "homeassistant.helpers",
     "homeassistant.helpers.entity_platform",
@@ -300,6 +301,13 @@ sys.modules["homeassistant.config_entries"].OptionsFlow = MockOptionsFlow
 sys.modules["homeassistant.config_entries"].ConfigFlow = MockConfigFlow
 sys.modules["homeassistant.components.bluetooth"].async_scanner_count = MagicMock(return_value=1)
 sys.modules["homeassistant.components.bluetooth"].async_request_active_scan = AsyncMock()
+
+
+class MockButtonEntity:
+    """Stub for Home Assistant ButtonEntity."""
+
+
+sys.modules["homeassistant.components.button"].ButtonEntity = MockButtonEntity
 
 
 class MockTextSelectorType(str, Enum):

@@ -41,6 +41,7 @@ from .const import (
     SERVICE_ADD_PASSCODE,
     SERVICE_DELETE_PASSCODE,
     SERVICE_GET_PASSCODES,
+    SERVICE_SYNC_TIME,
     TOUCH_MODELS,
 )
 from .coordinator import Sesame5Coordinator
@@ -59,6 +60,7 @@ PLATFORMS: list[Platform] = [
     Platform.LOCK,
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
+    Platform.BUTTON,
 ]
 
 
@@ -138,6 +140,77 @@ def _get_coordinators_from_call(hass: HomeAssistant, call: ServiceCall) -> list[
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="multiple_keypads_unspecified",
+        )
+    return []
+
+
+def _get_lock_coordinators_from_call(hass: HomeAssistant, call: ServiceCall) -> list[Sesame5Coordinator]:
+    """Extract target lock Sesame5Coordinator instances from service call targets."""
+    target_coordinators: list[Sesame5Coordinator] = []
+    seen_addresses: set[str] = set()
+    matched_non_lock = False
+
+    def _add_if_lock(coord: Sesame5Coordinator) -> None:
+        nonlocal matched_non_lock
+        if coord.device.is_keypad:
+            matched_non_lock = True
+            return
+        key = coord.address.upper()
+        if key not in seen_addresses:
+            seen_addresses.add(key)
+            target_coordinators.append(coord)
+
+    raw_device_id = call.data.get("device_id")
+    raw_address = call.data.get("address")
+    address = str(raw_address).strip().lower() if raw_address else ""
+
+    if address:
+        for entry in hass.config_entries.async_entries(DOMAIN):
+            if hasattr(entry, "runtime_data") and entry.runtime_data:
+                coord = entry.runtime_data
+                if coord.address.strip().lower() == address:
+                    _add_if_lock(coord)
+        if not target_coordinators and matched_non_lock:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="target_not_lock",
+            )
+        return target_coordinators
+
+    if raw_device_id:
+        device_ids = (
+            [str(d) for d in raw_device_id if d]
+            if isinstance(raw_device_id, (list, tuple, set))
+            else [str(raw_device_id)]
+        )
+        dev_reg = dr.async_get(hass)
+        for dev_id in device_ids:
+            device_entry = dev_reg.async_get(dev_id)
+            if device_entry:
+                for config_entry_id in device_entry.config_entries:
+                    entry = hass.config_entries.async_get_entry(config_entry_id)
+                    if entry and entry.domain == DOMAIN and hasattr(entry, "runtime_data") and entry.runtime_data:
+                        _add_if_lock(entry.runtime_data)
+        if not target_coordinators and matched_non_lock:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="target_not_lock",
+            )
+        return target_coordinators
+
+    lock_coords: list[Sesame5Coordinator] = []
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if hasattr(entry, "runtime_data") and entry.runtime_data:
+            coord = entry.runtime_data
+            if not coord.device.is_keypad:
+                lock_coords.append(coord)
+
+    if len(lock_coords) == 1:
+        return lock_coords
+    if len(lock_coords) > 1:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="multiple_locks_unspecified",
         )
     return []
 
@@ -266,6 +339,31 @@ def _async_register_services(hass: HomeAssistant) -> None:
             **kwargs,
         )
 
+    if not hass.services.has_service(DOMAIN, SERVICE_SYNC_TIME):
+
+        async def _handle_sync_time(call: ServiceCall) -> None:
+            coordinators = _get_lock_coordinators_from_call(hass, call)
+            if not coordinators:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="lock_not_found",
+                )
+            for coord in coordinators:
+                await coord.async_sync_time(reason="service")
+
+        async_register_admin_service(
+            hass,
+            DOMAIN,
+            SERVICE_SYNC_TIME,
+            _handle_sync_time,
+            schema=vol.Schema(
+                {
+                    vol.Optional("device_id"): vol.Any(cv.string, [cv.string]),
+                    vol.Optional("address"): cv.string,
+                }
+            ),
+        )
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: Sesame5ConfigEntry) -> bool:
     """Set up Sesame 5 BLE from a config entry."""
@@ -352,6 +450,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: Sesame5ConfigEntry) -> 
                 SERVICE_ADD_PASSCODE,
                 SERVICE_DELETE_PASSCODE,
                 SERVICE_GET_PASSCODES,
+                SERVICE_SYNC_TIME,
             ):
                 if hass.services.has_service(DOMAIN, service_name):
                     hass.services.async_remove(DOMAIN, service_name)

@@ -103,3 +103,22 @@ get_passcodes:
       example: "AA:BB:CC:DD:EE:FF"
       selector:
         text:
+
+sync_time:
+  name: Sync Lock Time
+  description: Synchronize the internal RTC clock of a Sesame smart lock with Home Assistant's UTC time.
+  fields:
+    device_id:
+      name: Device
+      description: Target Sesame lock device (optional).
+      required: false
+      selector:
+        device:
+          integration: sesame5_ble
+    address:
+      name: Bluetooth MAC Address
+      description: Bluetooth MAC address of the lock (optional).
+      required: false
+      example: "AA:BB:CC:DD:EE:FF"
+      selector:
+        text:

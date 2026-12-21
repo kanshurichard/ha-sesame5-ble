@@ -21,11 +21,16 @@ CONF_HISTORY_TAG = "history_tag"
 CONF_READ_ONLY = "read_only"
 CONF_CONNECTION_MODE = "connection_mode"
 CONF_LINKED_LOCK = "linked_lock"
+CONF_TIME_SYNC_INTERVAL_DAYS = "time_sync_interval_days"
 
 DEFAULT_REFRESH_INTERVAL = 0  # 0 = on-demand only (saves battery)
 DEFAULT_HISTORY_TAG = "HA"
 DEFAULT_READ_ONLY = False
 DEFAULT_LINKED_LOCK = "auto"
+DEFAULT_TIME_SYNC_INTERVAL_DAYS = 7  # 0 = disable periodic fallback forced sync
+TIME_SYNC_DRIFT_THRESHOLD = 5.0  # Auto-sync on LOGIN when |lock_rtc - ha_time| > 5s
+TIME_SYNC_MIN_VALID_EPOCH = 1700000000  # Refuse writing implausible host clocks (before Nov 2023)
+TIME_SYNC_RETRY_DELAY = 3600.0  # Retry fallback sync after 1 hour on BLE failure
 
 # Connection modes
 CONNECTION_MODE_REALTIME = "realtime"
@@ -329,6 +334,7 @@ EMPTY_CREDENTIAL_GRACE_TIMEOUT = 0.8
 SERVICE_ADD_PASSCODE = "add_passcode"
 SERVICE_DELETE_PASSCODE = "delete_passcode"
 SERVICE_GET_PASSCODES = "get_passcodes"
+SERVICE_SYNC_TIME = "sync_time"
 
 # Service Attributes
 ATTR_PASSCODE = "passcode"

@@ -231,11 +231,27 @@ class _BaseOperationSensor(CoordinatorEntity[Sesame5Coordinator], RestoreEntity,
             return None
         return getattr(data, self._history_attr, None)
 
+    def _is_hidden(self) -> bool:
+        data = self.coordinator.data
+        return (
+            self._history_attr == "history"
+            and data is not None
+            and getattr(data, "history_hidden", False) is True
+        )
+
+    def _handle_coordinator_update(self) -> None:
+        if self._get_record() is not None or self._is_hidden():
+            self._restored_value = None
+            self._restored_attrs = {}
+        super()._handle_coordinator_update()
+
     @property
     def native_value(self) -> str | None:
         hist = self._get_record()
         if hist:
             return hist.operation_key
+        if self._is_hidden():
+            return None
         return self._restored_value
 
     @property
@@ -250,12 +266,14 @@ class _BaseOperationSensor(CoordinatorEntity[Sesame5Coordinator], RestoreEntity,
                 "record_id": hist.record_id,
                 "timestamp": hist.iso_timestamp,
             }
+        if self._is_hidden():
+            return {}
         return self._restored_attrs
 
     async def async_added_to_hass(self) -> None:
         """Restore previous enum state after Home Assistant restart."""
         await super().async_added_to_hass()
-        if not self._get_record():
+        if not self._get_record() and not self._is_hidden():
             last_state = await self.async_get_last_state()
             if last_state and last_state.state not in (None, "unknown", "unavailable"):
                 attrs = dict(last_state.attributes)
@@ -296,17 +314,29 @@ class Sesame5LastOperationTimeSensor(CoordinatorEntity[Sesame5Coordinator], Rest
         self._attr_device_info = get_device_info(coordinator, entry)
         self._restored_value: datetime | None = None
 
+    def _is_hidden(self) -> bool:
+        data = self.coordinator.data
+        return data is not None and getattr(data, "history_hidden", False) is True
+
+    def _handle_coordinator_update(self) -> None:
+        data = self.coordinator.data
+        if (data and data.history and data.history.timestamp > 0) or self._is_hidden():
+            self._restored_value = None
+        super()._handle_coordinator_update()
+
     @property
     def native_value(self) -> datetime | None:
         data = self.coordinator.data
         if data and data.history and data.history.timestamp > 0:
             return datetime.fromtimestamp(data.history.timestamp, tz=timezone.utc)
+        if self._is_hidden():
+            return None
         return self._restored_value
 
     async def async_added_to_hass(self) -> None:
         """Restore previous timestamp after Home Assistant restart."""
         await super().async_added_to_hass()
-        if not (self.coordinator.data and self.coordinator.data.history):
+        if not (self.coordinator.data and self.coordinator.data.history) and not self._is_hidden():
             last_state = await self.async_get_last_state()
             if last_state and last_state.state not in (None, "unknown", "unavailable"):
                 try:

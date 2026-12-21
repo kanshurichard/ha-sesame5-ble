@@ -65,6 +65,7 @@
         "data": {
           "connection_mode": "Connection Mode",
           "refresh_interval": "Periodic refresh interval in minutes (Power-Saving Mode only; 0 = on-demand)",
+          "time_sync_interval_days": "Fallback forced time-sync interval in days (0 = disable; runs if no clock read or sync occurs within the period)",
           "history_tag": "History Tag (Name shown in App unlock history)",
           "read_only": "Read-only mode (Disables remote lock/unlock)"
         }
@@ -203,6 +204,11 @@
       "door": {
         "name": "Door"
       }
+    },
+    "button": {
+      "sync_time": {
+        "name": "Sync Time"
+      }
     }
   },
   "services": {
@@ -271,6 +277,20 @@
           "description": "Bluetooth MAC address of the keypad (optional)."
         }
       }
+    },
+    "sync_time": {
+      "name": "Sync Lock Time",
+      "description": "Synchronize the internal RTC clock of a Sesame smart lock with Home Assistant's UTC time.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Target Sesame lock device (optional)."
+        },
+        "address": {
+          "name": "Bluetooth MAC Address",
+          "description": "Bluetooth MAC address of the lock (optional)."
+        }
+      }
     }
   },
   "selector": {
@@ -327,6 +347,18 @@
     },
     "keypad_not_found": {
       "message": "Target Sesame keypad not found; please specify device_id or address."
+    },
+    "target_not_lock": {
+      "message": "Target device is not a Sesame smart lock."
+    },
+    "multiple_locks_unspecified": {
+      "message": "Multiple Sesame locks are configured; please specify device_id or address."
+    },
+    "lock_not_found": {
+      "message": "Target Sesame lock not found; please specify device_id or address."
+    },
+    "invalid_system_time": {
+      "message": "Home Assistant system clock appears unsynced; refusing to write an invalid timestamp to the lock."
     }
   }
 }

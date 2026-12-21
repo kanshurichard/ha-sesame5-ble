@@ -42,6 +42,7 @@ from .const import (
     CONF_READ_ONLY,
     CONF_REFRESH_INTERVAL,
     CONF_SECRET_KEY,
+    CONF_TIME_SYNC_INTERVAL_DAYS,
     CONNECTION_MODE_POWER_SAVING,
     CONNECTION_MODE_REALTIME,
     DEFAULT_CONNECTION_MODE,
@@ -49,6 +50,7 @@ from .const import (
     DEFAULT_LINKED_LOCK,
     DEFAULT_READ_ONLY,
     DEFAULT_REFRESH_INTERVAL,
+    DEFAULT_TIME_SYNC_INTERVAL_DAYS,
     DOMAIN,
     MANUAL_MODEL_OPTIONS,
     MODEL_NAME_TO_ID,
@@ -488,6 +490,12 @@ class Sesame5OptionsFlowHandler(config_entries.OptionsFlow):
             CONF_READ_ONLY,
             self.config_entry.data.get(CONF_READ_ONLY, DEFAULT_READ_ONLY),
         )
+        current_time_sync_days = self.config_entry.options.get(
+            CONF_TIME_SYNC_INTERVAL_DAYS,
+            self.config_entry.data.get(
+                CONF_TIME_SYNC_INTERVAL_DAYS, DEFAULT_TIME_SYNC_INTERVAL_DAYS
+            ),
+        )
 
         schema = vol.Schema(
             {
@@ -507,6 +515,9 @@ class Sesame5OptionsFlowHandler(config_entries.OptionsFlow):
                 vol.Optional(CONF_REFRESH_INTERVAL, default=current_interval): vol.All(
                     vol.Coerce(int), vol.Range(min=0, max=1440)
                 ),
+                vol.Optional(
+                    CONF_TIME_SYNC_INTERVAL_DAYS, default=current_time_sync_days
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=365)),
                 vol.Optional(CONF_HISTORY_TAG, default=current_tag): str,
                 vol.Optional(CONF_READ_ONLY, default=current_read_only): bool,
             }

@@ -27,6 +27,7 @@ from .const import (
     CONF_LINKED_LOCK,
     CONF_READ_ONLY,
     CONF_REFRESH_INTERVAL,
+    CONF_TIME_SYNC_INTERVAL_DAYS,
     CONNECTION_MODE_POWER_SAVING,
     CONNECTION_MODE_REALTIME,
     DEFAULT_CONNECTION_MODE,
@@ -34,9 +35,13 @@ from .const import (
     DEFAULT_LINKED_LOCK,
     DEFAULT_READ_ONLY,
     DEFAULT_REFRESH_INTERVAL,
+    DEFAULT_TIME_SYNC_INTERVAL_DAYS,
     DOMAIN,
     POWER_SAVING_IDLE_TIMEOUT,
     SIGNAL_SESAME_HISTORY_UPDATE,
+    TIME_SYNC_DRIFT_THRESHOLD,
+    TIME_SYNC_MIN_VALID_EPOCH,
+    TIME_SYNC_RETRY_DELAY,
 )
 from .device import Sesame5Device
 from .helpers import (
@@ -66,6 +71,12 @@ class Sesame5State:
     fingerprint_count: int = 0
     card_count: int = 0
     door_open: bool | None = None
+    history_hidden: bool = False
+    clock_offset: float | None = None
+    last_time_check: float | None = None
+    last_time_sync: float | None = None
+    last_sync_previous_offset: float | None = None
+    last_sync_reason: str | None = None
 
 
 class Sesame5Coordinator(DataUpdateCoordinator[Sesame5State]):
@@ -85,7 +96,13 @@ class Sesame5Coordinator(DataUpdateCoordinator[Sesame5State]):
         self._is_shutting_down = False
         self._reconnect_task: asyncio.Task[None] | None = None
         self._idle_disconnect_unsub: Callable[[], None] | None = None
-        self._last_broadcast_history_key: tuple[int, int] | None = None
+        self._last_broadcast_history_key: tuple[int, int, str] | None = None
+        self._time_sync_unsub: Callable[[], None] | None = None
+        self._time_sync_deadline: float | None = None
+        self._time_sync_task: Any = None
+        self._time_sync_lock = asyncio.Lock()
+        self._last_sync_previous_offset: float | None = None
+        self._last_sync_reason: str | None = None
 
         super().__init__(
             hass,
@@ -96,6 +113,9 @@ class Sesame5Coordinator(DataUpdateCoordinator[Sesame5State]):
         )
 
         self._device.add_update_callback(self._on_device_update)
+        self._device.add_history_callback(self._on_history_event)
+        if hasattr(self._device, "add_auth_callback"):
+            self._device.add_auth_callback(self._on_device_auth)
 
         try:
             self._unsub_dispatcher = async_dispatcher_connect(
@@ -164,7 +184,30 @@ class Sesame5Coordinator(DataUpdateCoordinator[Sesame5State]):
         return DEFAULT_READ_ONLY
 
     @property
+    def time_sync_interval_days(self) -> int:
+        """Return fallback forced time-sync interval in days (0 = disabled)."""
+        if self._device.is_keypad:
+            return 0
+        raw = DEFAULT_TIME_SYNC_INTERVAL_DAYS
+        if self.config_entry:
+            raw = self.config_entry.options.get(
+                CONF_TIME_SYNC_INTERVAL_DAYS,
+                self.config_entry.data.get(
+                    CONF_TIME_SYNC_INTERVAL_DAYS,
+                    DEFAULT_TIME_SYNC_INTERVAL_DAYS,
+                ),
+            )
+        try:
+            days = int(raw)
+        except (TypeError, ValueError):
+            days = DEFAULT_TIME_SYNC_INTERVAL_DAYS
+        return max(0, min(365, days))
+
+    @property
     def _current_state(self) -> Sesame5State:
+        raw_offset = getattr(self._device, "last_rtc_offset", None)
+        raw_check = getattr(self._device, "last_time_check_at", None)
+        raw_sync = getattr(self._device, "last_time_sync_at", None)
         return Sesame5State(
             mech_status=self._device.mech_status,
             mech_settings=self._device.mech_settings,
@@ -175,6 +218,12 @@ class Sesame5Coordinator(DataUpdateCoordinator[Sesame5State]):
             fingerprint_count=self._device.fingerprint_count,
             card_count=self._device.card_count,
             door_open=self._device.door_open,
+            history_hidden=getattr(self._device, "is_history_hidden", False) is True,
+            clock_offset=float(raw_offset) if isinstance(raw_offset, (int, float)) and not isinstance(raw_offset, bool) else None,
+            last_time_check=float(raw_check) if isinstance(raw_check, (int, float)) and not isinstance(raw_check, bool) else None,
+            last_time_sync=float(raw_sync) if isinstance(raw_sync, (int, float)) and not isinstance(raw_sync, bool) else None,
+            last_sync_previous_offset=self._last_sync_previous_offset,
+            last_sync_reason=self._last_sync_reason,
         )
 
     async def _async_update_data(self) -> Sesame5State:
@@ -211,22 +260,180 @@ class Sesame5Coordinator(DataUpdateCoordinator[Sesame5State]):
                 )
                 await asyncio.sleep(delay)
 
+    def _broadcast_history_once(self, hist: Sesame5HistoryRecord) -> None:
+        """Broadcast a new lock history record once across HA integrations."""
+        if self._device.is_keypad or not self._device.is_ready:
+            return
+        hist_key = (hist.record_id, hist.timestamp, hist.action)
+        if hist_key == self._last_broadcast_history_key:
+            return
+        self._last_broadcast_history_key = hist_key
+        try:
+            async_dispatcher_send(
+                self.hass,
+                SIGNAL_SESAME_HISTORY_UPDATE,
+                {"address": self.address, "history": hist},
+            )
+        except Exception:
+            pass
+
+    def _on_history_event(self, hist: Sesame5HistoryRecord) -> None:
+        """Broadcast new lock operations immediately, even during state wait suppression."""
+        self._broadcast_history_once(hist)
+
+    def _on_device_auth(self) -> None:
+        """Reset fallback timer on LOGIN RTC read and auto-sync if clock drift exceeds threshold."""
+        if self._device.is_keypad or self._is_shutting_down:
+            return
+        raw_check = getattr(self._device, "last_time_check_at", None)
+        if isinstance(raw_check, (int, float)) and not isinstance(raw_check, bool):
+            self._reset_time_sync_timer()
+        self._safe_create_task(self._async_check_time_drift_after_auth())
+
+    async def _async_check_time_drift_after_auth(self) -> None:
+        """Automatically sync lock RTC after LOGIN when drift exceeds threshold."""
+        if self._device.is_keypad or self._is_shutting_down:
+            return
+        offset = getattr(self._device, "last_rtc_offset", None)
+        if not isinstance(offset, (int, float)) or isinstance(offset, bool):
+            return
+        if abs(offset) <= TIME_SYNC_DRIFT_THRESHOLD:
+            return
+        if time.time() < TIME_SYNC_MIN_VALID_EPOCH:
+            LOGGER.warning(
+                "[%s] HA host clock appears unsynced; skipping automatic lock time sync",
+                self.address,
+            )
+            return
+        LOGGER.info(
+            "[%s] Lock clock drift (%+.2fs) exceeds %.1fs threshold; syncing time",
+            self.address,
+            offset,
+            TIME_SYNC_DRIFT_THRESHOLD,
+        )
+        try:
+            await self.async_sync_time(reason="drift")
+        except Exception as err:
+            LOGGER.warning("[%s] Automatic lock time sync failed: %s", self.address, err)
+
+    def _cancel_time_sync_timer(self) -> None:
+        if self._time_sync_unsub:
+            self._time_sync_unsub()
+            self._time_sync_unsub = None
+        self._time_sync_deadline = None
+
+    def _reset_time_sync_timer(self, delay_seconds: float | None = None) -> None:
+        """Schedule or reset the fallback forced time-sync timer (chunked at 24h max)."""
+        if self._device.is_keypad or self._is_shutting_down:
+            self._cancel_time_sync_timer()
+            return
+        days = self.time_sync_interval_days
+        if days <= 0 and delay_seconds is None:
+            self._cancel_time_sync_timer()
+            return
+
+        wait_s = float(days * 86400) if delay_seconds is None else float(delay_seconds)
+        self._cancel_time_sync_timer()
+        self._time_sync_deadline = time.monotonic() + wait_s
+
+        def _schedule_next() -> None:
+            if self._is_shutting_down or self._device.is_keypad:
+                return
+            if self._time_sync_deadline is None:
+                return
+            remaining = self._time_sync_deadline - time.monotonic()
+            chunk = min(max(remaining, 0.0), 86400.0)
+            try:
+                self._time_sync_unsub = async_call_later(self.hass, chunk, _on_timer)
+            except Exception:
+                self._time_sync_unsub = None
+
+        def _on_timer(now: Any) -> None:
+            self._time_sync_unsub = None
+            if self._is_shutting_down or self._device.is_keypad:
+                return
+            if self.time_sync_interval_days <= 0:
+                return
+            remaining = (self._time_sync_deadline or 0.0) - time.monotonic()
+            if remaining > 1.0:
+                _schedule_next()
+                return
+            if self._time_sync_task and not self._time_sync_task.done():
+                return
+            self._time_sync_task = self._safe_create_task(self._run_fallback_time_sync())
+
+        loop = getattr(self.hass, "loop", None)
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+
+        if loop and isinstance(loop, asyncio.AbstractEventLoop) and loop.is_running():
+            if running_loop is loop:
+                _schedule_next()
+            else:
+                loop.call_soon_threadsafe(_schedule_next)
+        else:
+            _schedule_next()
+
+    async def _run_fallback_time_sync(self) -> None:
+        """Execute forced fallback time sync after interval elapsed without RTC check or sync."""
+        if self._is_shutting_down or self._device.is_keypad:
+            return
+        try:
+            LOGGER.info(
+                "[%s] No lock time check or sync within %d day(s); running fallback forced time sync",
+                self.address,
+                self.time_sync_interval_days,
+            )
+            await self.async_sync_time(reason="fallback")
+        except Exception as err:
+            retry_s = min(TIME_SYNC_RETRY_DELAY, float(max(self.time_sync_interval_days, 1) * 86400))
+            LOGGER.warning(
+                "[%s] Fallback time sync failed: %s (retrying in %.0fs)",
+                self.address,
+                err,
+                retry_s,
+            )
+            self._reset_time_sync_timer(delay_seconds=retry_s)
+
+    async def async_sync_time(self, reason: str = "manual") -> int:
+        """Synchronize the lock internal clock to current HA UTC Unix timestamp."""
+        if self._device.is_keypad:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="target_not_lock",
+            )
+        now_ts = int(time.time())
+        if now_ts < TIME_SYNC_MIN_VALID_EPOCH:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_system_time",
+            )
+        async with self._time_sync_lock:
+            try:
+                await self._ensure_connected()
+                raw_prev = getattr(self._device, "last_rtc_offset", None)
+                prev_offset = (
+                    float(raw_prev)
+                    if isinstance(raw_prev, (int, float)) and not isinstance(raw_prev, bool)
+                    else None
+                )
+                synced_ts = await self._device.sync_time()
+                self._last_sync_previous_offset = prev_offset
+                self._last_sync_reason = reason
+                self._reset_time_sync_timer()
+                self.async_set_updated_data(self._current_state)
+                LOGGER.debug("[%s] Lock time sync finished (reason=%s, ts=%d)", self.address, reason, synced_ts)
+                return synced_ts
+            finally:
+                self._schedule_power_saving_disconnect()
+
     def _on_device_update(self) -> None:
         """Callback from device when notification is processed or transport disconnects."""
         self.async_set_updated_data(self._current_state)
-        if not self._device.is_keypad and self._device.is_ready and self._device.history:
-            hist = self._device.history
-            hist_key = (hist.record_id, hist.timestamp)
-            if hist_key != self._last_broadcast_history_key:
-                self._last_broadcast_history_key = hist_key
-                try:
-                    async_dispatcher_send(
-                        self.hass,
-                        SIGNAL_SESAME_HISTORY_UPDATE,
-                        {"address": self.address, "history": hist},
-                    )
-                except Exception:
-                    pass
+        if self._device.history:
+            self._broadcast_history_once(self._device.history)
 
         # In realtime mode, auto-reconnect if connection drops
         if self.is_realtime_mode and not self._device.is_connected and not self._is_shutting_down:
@@ -668,7 +875,8 @@ class Sesame5Coordinator(DataUpdateCoordinator[Sesame5State]):
             self._schedule_power_saving_disconnect()
 
     def start_periodic_refresh(self) -> None:
-        """Configure periodic status polling if in power-saving mode."""
+        """Configure periodic status polling if in power-saving mode and arm fallback time sync."""
+        self._reset_time_sync_timer()
         if not self.config_entry or self.is_realtime_mode or self._device.is_keypad:
             self.update_interval = None
             return
@@ -692,11 +900,13 @@ class Sesame5Coordinator(DataUpdateCoordinator[Sesame5State]):
     def apply_options_update(self) -> None:
         """Apply updated connection mode and options from options flow."""
         LOGGER.info(
-            "[%s] Applying updated options: mode=%s, read_only=%s",
+            "[%s] Applying updated options: mode=%s, read_only=%s, time_sync_interval_days=%d",
             self.address,
             self.connection_mode,
             self.read_only,
+            self.time_sync_interval_days,
         )
+        self._reset_time_sync_timer()
         if self.is_realtime_mode:
             if self._idle_disconnect_unsub:
                 self._idle_disconnect_unsub()
@@ -721,6 +931,10 @@ class Sesame5Coordinator(DataUpdateCoordinator[Sesame5State]):
             self._idle_disconnect_unsub()
             self._idle_disconnect_unsub = None
 
+        self._cancel_time_sync_timer()
+        if self._time_sync_task and not self._time_sync_task.done():
+            self._time_sync_task.cancel()
+
         if self._unsub_dispatcher:
             self._unsub_dispatcher()
             self._unsub_dispatcher = None
@@ -732,4 +946,7 @@ class Sesame5Coordinator(DataUpdateCoordinator[Sesame5State]):
         self._temp_passcodes.clear()
 
         self._device.remove_update_callback(self._on_device_update)
+        self._device.remove_history_callback(self._on_history_event)
+        if hasattr(self._device, "remove_auth_callback"):
+            self._device.remove_auth_callback(self._on_device_auth)
         await self._device.disconnect()

@@ -65,6 +65,7 @@
         "data": {
           "connection_mode": "接続モード",
           "refresh_interval": "定期更新間隔（分、省電力モードのみ有効；0 = オンデマンド接続）",
+          "time_sync_interval_days": "強制時刻同期のフォールバック間隔（日、0 = 無効；期間内に時刻取得や同期がない場合に自動実行）",
           "history_tag": "履歴タグ (アプリの履歴に表示される名前)",
           "read_only": "読み取り専用保護モード (遠隔施錠・解錠を無効化)"
         }
@@ -203,6 +204,11 @@
       "door": {
         "name": "ドア"
       }
+    },
+    "button": {
+      "sync_time": {
+        "name": "時刻を同期"
+      }
     }
   },
   "services": {
@@ -271,6 +277,20 @@
           "description": "キーパッドの Bluetooth MAC アドレス（任意）。"
         }
       }
+    },
+    "sync_time": {
+      "name": "ロック時刻を同期",
+      "description": "Sesame スマートロックの内部 RTC 時刻を Home Assistant の UTC 時刻に同期します。",
+      "fields": {
+        "device_id": {
+          "name": "デバイス",
+          "description": "対象の Sesame ロックデバイス（任意）。"
+        },
+        "address": {
+          "name": "Bluetooth MAC アドレス",
+          "description": "ロックの Bluetooth MAC アドレス（任意）。"
+        }
+      }
     }
   },
   "selector": {
@@ -327,6 +347,18 @@
     },
     "keypad_not_found": {
       "message": "対象の Sesame キーパッドが見つかりません。device_id または address を指定してください。"
+    },
+    "target_not_lock": {
+      "message": "指定されたデバイスは Sesame スマートロックではありません。"
+    },
+    "multiple_locks_unspecified": {
+      "message": "複数の Sesame ロックが設定されています。device_id または address を指定してください。"
+    },
+    "lock_not_found": {
+      "message": "対象の Sesame ロックが見つかりません。device_id または address を指定してください。"
+    },
+    "invalid_system_time": {
+      "message": "Home Assistant のシステム時刻が未同期のため、ロックへの無効なタイムスタンプの書き込みを中止しました。"
     }
   }
 }
